@@ -77,6 +77,7 @@ to use a different environment file. Stop the development server with Ctrl+C.
 | `SCHEMA_CACHE_TTL` | Unset | With `ANONYMOUS_SCHEMA=true`, a Go duration (`5m`) for which each instance reuses the last complete schema load. A degraded load is never cached; while a cached copy exists it is served instead. |
 | `SCHEMA_TIMEOUT` | `10s` | Total deadline for one schema load. |
 | `SCHEMA_SOURCE_TIMEOUT` | Half of `SCHEMA_TIMEOUT` | Deadline for each non-entry document. The entry's directly referenced documents are fetched in parallel. |
+| `LOG_META_KEYS` | Unset | Comma-separated `tools/call` `_meta` keys copied into the tool-call log line (for example `openai/session,openai/subject`). Other `_meta` values are never logged. |
 | `DISABLE_API_INFORMATION_TOOL` | `false` | `true` neither lists nor serves `get_api_information`; calling it answers like any unknown tool. Listings, including degraded ones, then hold only generated operations and can be empty. The name stays reserved, so an operation using it is still a collision. `make smoke` expects the tool and fails with it disabled. |
 
 Configuration is operator supplied; tool callers cannot change the schema URL.
@@ -264,7 +265,13 @@ root level) is non-empty and has no empty `{}` alternative. With
 `NewHTTPHandler` buffers single-object `tools/call` and `tools/list` POSTs to
 apply these rewrites; JSON-RPC batches pass through unbuffered and keep ordinary
 tool errors. `initialize` logs the client's `User-Agent` and `clientInfo`,
-never credentials.
+never credentials. Every `tools/call` logs one `MCP tool call` line
+(`metric_name` `McpToolCall`) with OpenTelemetry MCP attribute names:
+`gen_ai.tool.name`, `duration_ms`, whether a credential header was sent, the
+`User-Agent`, the argument names (never values) and the `LOG_META_KEYS`
+values. A failed call adds `error.type` (the backend status, `tool_error`, or
+`jsonrpc_error`), `http.response.status_code` when the backend answered, and
+`error.message`, the redacted error text capped at 1 KiB.
 
 ## Embed or extend
 

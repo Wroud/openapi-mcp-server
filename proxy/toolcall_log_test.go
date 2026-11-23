@@ -1,0 +1,86 @@
+package proxy
+
+import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func captureLogs(t *testing.T) func() []map[string]any {
+	t.Helper()
+	var buffer bytes.Buffer
+	var lock sync.Mutex
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(lockedWriter{&buffer, &lock}, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return func() []map[string]any {
+		lock.Lock()
+		defer lock.Unlock()
+		var lines []map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
+			var entry map[string]any
+			if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "MCP tool call" {
+				lines = append(lines, entry)
+			}
+		}
+		return lines
+	}
+}
+
+func TestToolCallsAreLogged(t *testing.T) {
+	logs := captureLogs(t)
+	config := challengeConfig()
+	config.LogMetaKeys = []string{"openai/session", "openai/subject"}
+	fixture := newProtectedFixture(t, config)
+	public := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getPublic","arguments":{},"_meta":{"openai/session":"conversation-1","openai/userLocation":{"city":"Hidden"}}}}`
+	post(t, fixture.handler, public, http.Header{"User-Agent": {chatGPTAgent}})
+	post(t, fixture.handler, `{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"getPublic","arguments":{"query":{"secret":"hunter2"}}}}`, nil)
+	post(t, fixture.handler, callBody("getPrivate"), http.Header{"User-Agent": {"claude-code/2.1"}})
+	fixture.status.Store(400)
+	post(t, fixture.handler, callBody("getPrivate"), http.Header{"Authorization": {"Bearer secret-token"}})
+	post(t, fixture.handler, callBody("missingTool"), nil)
+
+	want := []map[string]any{
+		{"gen_ai.tool.name": "getPublic", "authenticated": false, "user_agent": chatGPTAgent, "error.type": nil, "meta": map[string]any{"openai/session": "conversation-1"}},
+		{"gen_ai.tool.name": "getPublic", "error.type": "tool_error", "arguments": []any{"query.secret"}, "error.message": "Unknown query parameter: secret"},
+		{"gen_ai.tool.name": "getPrivate", "error.type": "tool_error", "authenticated": false, "error.message": "Sign in to use this tool"},
+		{"gen_ai.tool.name": "getPrivate", "error.type": "400", "authenticated": true, "http.response.status_code": 400, "error.message": `{"ok":true}`},
+		{"gen_ai.tool.name": "missingTool", "error.type": "jsonrpc_error"},
+	}
+	lines := logs()
+	if len(lines) != len(want) {
+		t.Fatalf("want %d tool call lines, got %v", len(want), lines)
+	}
+	for i, fields := range want {
+		fields["metric_name"] = "McpToolCall"
+		for key, value := range fields {
+			got, _ := json.Marshal(lines[i][key])
+			expected, _ := json.Marshal(value)
+			if string(got) != string(expected) {
+				t.Fatalf("line %d %s = %s, want %s: %v", i, key, got, expected, lines[i])
+			}
+		}
+		if _, ok := lines[i]["duration_ms"].(float64); !ok {
+			t.Fatalf("line %d has no duration: %v", i, lines[i])
+		}
+	}
+	encoded, _ := json.Marshal(lines)
+	for _, secret := range []string{"hunter2", "secret-token", "Hidden"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("%s logged: %s", secret, encoded)
+		}
+	}
+}
+
+func TestToolCallErrorMessageIsBounded(t *testing.T) {
+	message := toolCallErrorMessage(&mcp.CallToolResult{IsError: true, StructuredContent: map[string]any{"status": 500, "body": strings.Repeat("x", 5000)}})
+	if len(message) != maxLoggedErrorBytes {
+		t.Fatalf("length %d", len(message))
+	}
+}

@@ -35,6 +35,7 @@ type Config struct {
 	ToolResultChallengeUserAgents []string
 	SchemaCacheTTL                time.Duration
 	DisableAPIInformationTool     bool
+	LogMetaKeys                   []string
 }
 
 type credentialsKey struct{}
@@ -228,6 +229,7 @@ func NewServer(config Config) (*mcp.Server, error) {
 			return next(ctx, method, req)
 		}
 	})
+	server.AddReceivingMiddleware(toolCallLogging(headers, config.LogMetaKeys))
 
 	return server, nil
 }
@@ -266,6 +268,9 @@ func ConfigFromEnv() (Config, error) {
 	}
 	if agents := os.Getenv("TOOL_RESULT_CHALLENGE_USER_AGENTS"); agents != "" {
 		config.ToolResultChallengeUserAgents = strings.Split(agents, ",")
+	}
+	if keys := os.Getenv("LOG_META_KEYS"); keys != "" {
+		config.LogMetaKeys = strings.Split(keys, ",")
 	}
 	if headers, ok := os.LookupEnv("AUTH_HEADERS"); ok {
 		config.AuthHeaders = []string{}
