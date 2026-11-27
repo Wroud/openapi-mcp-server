@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -16,14 +17,50 @@ const (
 	maxLoggedErrorBytes    = 1024
 	maxLoggedArgumentNames = 32
 	maxLoggedArgumentName  = 64
+	maxLoggedHeaderBytes   = 256
 )
 
-func toolCallLogging(authHeaders []string, metaKeys []string) mcp.Middleware {
+type responseHeadersKey struct{}
+
+type responseHeaderRecorder struct {
+	names      []string
+	attributes []any
+}
+
+func recordResponseHeaders(ctx context.Context, headers http.Header) {
+	recorder, ok := ctx.Value(responseHeadersKey{}).(*responseHeaderRecorder)
+	if !ok {
+		return
+	}
+	for _, name := range recorder.names {
+		if value := headers.Get(name); value != "" {
+			recorder.attributes = append(recorder.attributes, "http.response.header."+strings.ToLower(name), truncateUTF8(value, maxLoggedHeaderBytes))
+		}
+	}
+}
+
+func responseHeaderNames(names []string) []string {
+	var canonical []string
+	for _, name := range names {
+		if name = http.CanonicalHeaderKey(strings.TrimSpace(name)); name != "" && !slices.Contains(canonical, name) {
+			canonical = append(canonical, name)
+		}
+	}
+	return canonical
+}
+
+func toolCallLogging(authHeaders []string, metaKeys []string, responseHeaders []string) mcp.Middleware {
+	responseHeaders = responseHeaderNames(responseHeaders)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			call, ok := req.GetParams().(*mcp.CallToolParamsRaw)
 			if method != "tools/call" || !ok {
 				return next(ctx, method, req)
+			}
+			var recorder *responseHeaderRecorder
+			if len(responseHeaders) > 0 {
+				recorder = &responseHeaderRecorder{names: responseHeaders}
+				ctx = context.WithValue(ctx, responseHeadersKey{}, recorder)
 			}
 			started := time.Now()
 			result, err := next(ctx, method, req)
@@ -41,6 +78,9 @@ func toolCallLogging(authHeaders []string, metaKeys []string) mcp.Middleware {
 			}
 			if meta := selectedMeta(call.Meta, metaKeys); meta != nil {
 				attributes = append(attributes, "meta", meta)
+			}
+			if recorder != nil {
+				attributes = append(attributes, recorder.attributes...)
 			}
 			slog.InfoContext(ctx, "MCP tool call", append(attributes, outcomeAttributes(result, err)...)...)
 			return result, err

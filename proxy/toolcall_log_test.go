@@ -84,3 +84,29 @@ func TestToolCallErrorMessageIsBounded(t *testing.T) {
 		t.Fatalf("length %d", len(message))
 	}
 }
+
+func TestToolCallsLogSelectedResponseHeaders(t *testing.T) {
+	logs := captureLogs(t)
+	config := challengeConfig()
+	config.LogResponseHeaders = []string{" apigw-requestid", "X-Missing"}
+	fixture := newProtectedFixture(t, config)
+	post(t, fixture.handler, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getPublic","arguments":{}}}`, nil)
+	post(t, fixture.handler, callBody("getPrivate"), nil)
+
+	lines := logs()
+	if len(lines) != 2 {
+		t.Fatalf("want 2 tool call lines, got %v", lines)
+	}
+	if got := lines[0]["http.response.header.apigw-requestid"]; got != "backend-request-1" {
+		t.Fatalf("backend request id = %v: %v", got, lines[0])
+	}
+	if _, ok := lines[1]["http.response.header.apigw-requestid"]; ok {
+		t.Fatalf("challenge without a backend call logged a response header: %v", lines[1])
+	}
+	encoded, _ := json.Marshal(lines)
+	for _, unwanted := range []string{"do-not-log", "x-missing"} {
+		if strings.Contains(string(encoded), unwanted) {
+			t.Fatalf("%s logged: %s", unwanted, encoded)
+		}
+	}
+}

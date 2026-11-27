@@ -51,6 +51,8 @@ func newProtectedFixture(t *testing.T, config Config) *protectedFixture {
 			return
 		}
 		fixture.backendHits.Add(1)
+		w.Header().Set("Apigw-Requestid", "backend-request-1")
+		w.Header().Set("X-Internal-Secret", "do-not-log")
 		if value := r.Header.Get("Authorization"); value != "" {
 			fixture.backendAuth.Store(value, true)
 		}

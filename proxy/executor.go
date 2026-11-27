@@ -176,6 +176,7 @@ func execute(ctx context.Context, client *http.Client, operation Operation, argu
 		return failure("Backend request failed or timed out")
 	}
 	defer response.Body.Close()
+	recordResponseHeaders(ctx, response.Header)
 	data, err := io.ReadAll(io.LimitReader(response.Body, MaxBytes+1))
 	if err != nil {
 		return failure("Could not read backend response")

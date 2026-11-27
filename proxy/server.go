@@ -36,6 +36,7 @@ type Config struct {
 	SchemaCacheTTL                time.Duration
 	DisableAPIInformationTool     bool
 	LogMetaKeys                   []string
+	LogResponseHeaders            []string
 }
 
 type credentialsKey struct{}
@@ -229,7 +230,7 @@ func NewServer(config Config) (*mcp.Server, error) {
 			return next(ctx, method, req)
 		}
 	})
-	server.AddReceivingMiddleware(toolCallLogging(headers, config.LogMetaKeys))
+	server.AddReceivingMiddleware(toolCallLogging(headers, config.LogMetaKeys, config.LogResponseHeaders))
 
 	return server, nil
 }
@@ -271,6 +272,9 @@ func ConfigFromEnv() (Config, error) {
 	}
 	if keys := os.Getenv("LOG_META_KEYS"); keys != "" {
 		config.LogMetaKeys = strings.Split(keys, ",")
+	}
+	if names := os.Getenv("LOG_RESPONSE_HEADERS"); names != "" {
+		config.LogResponseHeaders = strings.Split(names, ",")
 	}
 	if headers, ok := os.LookupEnv("AUTH_HEADERS"); ok {
 		config.AuthHeaders = []string{}
