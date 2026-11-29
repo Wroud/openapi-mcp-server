@@ -110,3 +110,31 @@ func TestToolCallsLogSelectedResponseHeaders(t *testing.T) {
 		}
 	}
 }
+
+func TestToolCallsLogLeafArgumentNamesAndSelectedValues(t *testing.T) {
+	logs := captureLogs(t)
+	config := challengeConfig()
+	config.LogArgumentValues = []string{"body.config.version", " query.type", "body.config.projects", "path.missing"}
+	fixture := newProtectedFixture(t, config)
+	call := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"getPublic","arguments":{"query":{"type":"PAPER","note":"hunter2"},"body":{"name":"Private name","config":{"version":"26.3.0","motd":"hunter2","projects":["a"]}}}}}`
+	post(t, fixture.handler, call, nil)
+
+	lines := logs()
+	if len(lines) != 1 {
+		t.Fatalf("want 1 tool call line, got %v", lines)
+	}
+	names, _ := json.Marshal(lines[0]["arguments"])
+	if string(names) != `["body.config.motd","body.config.projects","body.config.version","body.name","query.note","query.type"]` {
+		t.Fatalf("arguments = %s", names)
+	}
+	values, _ := json.Marshal(lines[0]["argument_values"])
+	if string(values) != `{"body.config.version":"26.3.0","query.type":"PAPER"}` {
+		t.Fatalf("argument_values = %s", values)
+	}
+	encoded, _ := json.Marshal(lines)
+	for _, secret := range []string{"hunter2", "Private name"} {
+		if strings.Contains(string(encoded), secret) {
+			t.Fatalf("%s logged: %s", secret, encoded)
+		}
+	}
+}

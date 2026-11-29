@@ -37,6 +37,7 @@ type Config struct {
 	DisableAPIInformationTool     bool
 	LogMetaKeys                   []string
 	LogResponseHeaders            []string
+	LogArgumentValues             []string
 }
 
 type credentialsKey struct{}
@@ -230,7 +231,7 @@ func NewServer(config Config) (*mcp.Server, error) {
 			return next(ctx, method, req)
 		}
 	})
-	server.AddReceivingMiddleware(toolCallLogging(headers, config.LogMetaKeys, config.LogResponseHeaders))
+	server.AddReceivingMiddleware(toolCallLogging(headers, config.LogMetaKeys, config.LogResponseHeaders, config.LogArgumentValues))
 
 	return server, nil
 }
@@ -270,12 +271,9 @@ func ConfigFromEnv() (Config, error) {
 	if agents := os.Getenv("TOOL_RESULT_CHALLENGE_USER_AGENTS"); agents != "" {
 		config.ToolResultChallengeUserAgents = strings.Split(agents, ",")
 	}
-	if keys := os.Getenv("LOG_META_KEYS"); keys != "" {
-		config.LogMetaKeys = strings.Split(keys, ",")
-	}
-	if names := os.Getenv("LOG_RESPONSE_HEADERS"); names != "" {
-		config.LogResponseHeaders = strings.Split(names, ",")
-	}
+	config.LogMetaKeys = envList("LOG_META_KEYS")
+	config.LogResponseHeaders = envList("LOG_RESPONSE_HEADERS")
+	config.LogArgumentValues = envList("LOG_ARGUMENT_VALUES")
 	if headers, ok := os.LookupEnv("AUTH_HEADERS"); ok {
 		config.AuthHeaders = []string{}
 		if headers != "" {
@@ -307,4 +305,11 @@ func NewHandler(schemaURL string) (http.Handler, error) {
 		return nil, err
 	}
 	return NewHTTPHandler(server), nil
+}
+
+func envList(name string) []string {
+	if value := os.Getenv(name); value != "" {
+		return strings.Split(value, ",")
+	}
+	return nil
 }

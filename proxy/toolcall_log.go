@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -15,9 +16,10 @@ import (
 
 const (
 	maxLoggedErrorBytes    = 1024
-	maxLoggedArgumentNames = 32
-	maxLoggedArgumentName  = 64
+	maxLoggedArgumentNames = 64
+	maxLoggedArgumentName  = 96
 	maxLoggedHeaderBytes   = 256
+	maxLoggedValueBytes    = 256
 )
 
 type responseHeadersKey struct{}
@@ -39,18 +41,21 @@ func recordResponseHeaders(ctx context.Context, headers http.Header) {
 	}
 }
 
-func responseHeaderNames(names []string) []string {
-	var canonical []string
-	for _, name := range names {
-		if name = http.CanonicalHeaderKey(strings.TrimSpace(name)); name != "" && !slices.Contains(canonical, name) {
-			canonical = append(canonical, name)
+func uniqueTrimmed(values []string, normalize func(string) string) []string {
+	var unique []string
+	for _, value := range values {
+		if value = normalize(strings.TrimSpace(value)); value != "" && !slices.Contains(unique, value) {
+			unique = append(unique, value)
 		}
 	}
-	return canonical
+	return unique
 }
 
-func toolCallLogging(authHeaders []string, metaKeys []string, responseHeaders []string) mcp.Middleware {
-	responseHeaders = responseHeaderNames(responseHeaders)
+func identity(value string) string { return value }
+
+func toolCallLogging(authHeaders []string, metaKeys []string, responseHeaders []string, valuePaths []string) mcp.Middleware {
+	responseHeaders = uniqueTrimmed(responseHeaders, http.CanonicalHeaderKey)
+	valuePaths = uniqueTrimmed(valuePaths, identity)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 			call, ok := req.GetParams().(*mcp.CallToolParamsRaw)
@@ -73,8 +78,12 @@ func toolCallLogging(authHeaders []string, metaKeys []string, responseHeaders []
 				"user_agent", headers.Get("User-Agent"),
 				"duration_ms", time.Since(started).Milliseconds(),
 			}
-			if names := argumentNames(call.Arguments); len(names) > 0 {
+			leaves := argumentLeaves(call.Arguments)
+			if names := argumentNames(leaves); len(names) > 0 {
 				attributes = append(attributes, "arguments", names)
+			}
+			if values := selectedArgumentValues(leaves, valuePaths); values != nil {
+				attributes = append(attributes, "argument_values", values)
 			}
 			if meta := selectedMeta(call.Meta, metaKeys); meta != nil {
 				attributes = append(attributes, "meta", meta)
@@ -120,27 +129,61 @@ func toolCallErrorMessage(result *mcp.CallToolResult) string {
 	return truncateUTF8(message, maxLoggedErrorBytes)
 }
 
-func argumentNames(arguments json.RawMessage) []string {
-	var groups map[string]json.RawMessage
-	if json.Unmarshal(arguments, &groups) != nil {
-		return nil
+func argumentLeaves(arguments json.RawMessage) map[string]any {
+	leaves := map[string]any{}
+	decoder := json.NewDecoder(bytes.NewReader(arguments))
+	decoder.UseNumber()
+	var groups map[string]any
+	if decoder.Decode(&groups) != nil {
+		return leaves
 	}
-	var names []string
-	for group, raw := range groups {
-		var fields map[string]json.RawMessage
-		if json.Unmarshal(raw, &fields) != nil || len(fields) == 0 {
-			names = append(names, truncateUTF8(group, maxLoggedArgumentName))
-			continue
-		}
-		for field := range fields {
-			names = append(names, truncateUTF8(group+"."+field, maxLoggedArgumentName))
-		}
+	for group, value := range groups {
+		collectLeaves(leaves, group, value)
+	}
+	return leaves
+}
+
+func collectLeaves(leaves map[string]any, path string, value any) {
+	fields, ok := value.(map[string]any)
+	if !ok || len(fields) == 0 {
+		leaves[path] = value
+		return
+	}
+	for field, child := range fields {
+		collectLeaves(leaves, path+"."+field, child)
+	}
+}
+
+func argumentNames(leaves map[string]any) []string {
+	names := make([]string, 0, len(leaves))
+	for name := range leaves {
+		names = append(names, truncateUTF8(name, maxLoggedArgumentName))
 	}
 	slices.Sort(names)
 	if len(names) > maxLoggedArgumentNames {
 		names = names[:maxLoggedArgumentNames]
 	}
 	return names
+}
+
+func selectedArgumentValues(leaves map[string]any, paths []string) map[string]any {
+	var selected map[string]any
+	for _, path := range paths {
+		var value any
+		switch typed := leaves[path].(type) {
+		case string:
+			value = truncateUTF8(typed, maxLoggedValueBytes)
+		case json.Number, bool:
+			value = typed
+		default:
+			continue
+		}
+		if selected == nil {
+			selected = make(map[string]any)
+		}
+		selected[path] = value
+	}
+	return selected
 }
 
 func selectedMeta(meta mcp.Meta, keys []string) map[string]any {
