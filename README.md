@@ -313,7 +313,10 @@ make test lint build
 `make build-lambda` builds `dist/bootstrap.zip`, containing a static Linux ARM64
 executable for `provided.al2023`. The separate `cmd/openapi-mcp-lambda` command
 uses the AWS HTTP API v2 adapter. Set the Lambda handler to `bootstrap` and
-configure `OPENAPI_URL`; `MCP_PATH` can match the gateway route. Set `BACKEND_URL` only when the root server is insufficient. Infrastructure,
+configure `OPENAPI_URL`; `MCP_PATH` can match the gateway route. Set `BACKEND_URL` only when the root server is insufficient. Every log line
+written while serving a request carries the gateway request id
+(`aws.apigateway.request_id`), the Lambda request id (`faas.invocation_id`) and
+the caller's source IP (`client.address`). Infrastructure,
 IAM and publication are managed by the consuming deployment.
 
 Tests use independent fixtures and loopback servers. They cover official SDK
