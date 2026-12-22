@@ -29,6 +29,8 @@ type Config struct {
 	AuthHeaders   []string
 	SchemaOptions SchemaOptions
 
+	PublicBackendURL string
+
 	AnonymousSchema               bool
 	ResourceMetadataURL           string
 	ChallengeScope                string
@@ -38,6 +40,9 @@ type Config struct {
 	LogMetaKeys                   []string
 	LogResponseHeaders            []string
 	LogArgumentValues             []string
+	LogMaskedArguments            []string
+	LogPublicHosts                []string
+	LogCredentialHash             bool
 }
 
 type credentialsKey struct{}
@@ -86,6 +91,13 @@ func NewServer(config Config) (*mcp.Server, error) {
 		backend, err := url.Parse(config.BackendURL)
 		if err != nil || !validBackend(backend) {
 			return nil, errors.New("invalid BackendURL")
+		}
+	}
+	var publicBackend *url.URL
+	if config.PublicBackendURL != "" {
+		publicBackend, err = url.Parse(config.PublicBackendURL)
+		if err != nil || !validBackend(publicBackend) {
+			return nil, errors.New("invalid PublicBackendURL")
 		}
 	}
 	if config.SchemaCacheTTL < 0 {
@@ -142,9 +154,6 @@ func NewServer(config Config) (*mcp.Server, error) {
 	}
 	server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			if method == "initialize" {
-				logClient(ctx, req)
-			}
 			if method == "initialize" || method == "server/discover" {
 				document, _, err := fetch(ctx, req, true)
 				if err != nil {
@@ -194,6 +203,10 @@ func NewServer(config Config) (*mcp.Server, error) {
 							if challenges != nil && operation.Protected && len(credentials) == 0 {
 								return challenges.respond(ctx, call.Name, incoming, false), nil
 							}
+							if publicBackend != nil && !operation.Protected && operation.Method == http.MethodGet {
+								operation.Backend = publicBackend
+								credentials = nil
+							}
 							result, status := execute(ctx, schemaLoader.client, operation, call.Arguments, credentials)
 							if challenges != nil && operation.Protected && len(credentials) > 0 && status == http.StatusUnauthorized {
 								return challenges.respond(ctx, call.Name, incoming, true), nil
@@ -231,7 +244,7 @@ func NewServer(config Config) (*mcp.Server, error) {
 			return next(ctx, method, req)
 		}
 	})
-	server.AddReceivingMiddleware(toolCallLogging(headers, config.LogMetaKeys, config.LogResponseHeaders, config.LogArgumentValues))
+	server.AddReceivingMiddleware(requestLogging(headers, config))
 
 	return server, nil
 }
@@ -242,18 +255,11 @@ func apiInstructions(document *openapi3.T) string {
 	return instructions
 }
 
-func logClient(ctx context.Context, req mcp.Request) {
-	name, version := "", ""
-	if params, ok := req.GetParams().(*mcp.InitializeParams); ok && params != nil && params.ClientInfo != nil {
-		name, version = params.ClientInfo.Name, params.ClientInfo.Version
-	}
-	slog.InfoContext(ctx, "MCP client initialized", "user_agent", requestHeaders(ctx, req).Get("User-Agent"), "client_name", name, "client_version", version)
-}
-
 func ConfigFromEnv() (Config, error) {
 	config := Config{
 		SchemaURL:                 os.Getenv("OPENAPI_URL"),
 		BackendURL:                os.Getenv("BACKEND_URL"),
+		PublicBackendURL:          os.Getenv("PUBLIC_BACKEND_URL"),
 		AnonymousSchema:           os.Getenv("ANONYMOUS_SCHEMA") == "true",
 		ResourceMetadataURL:       os.Getenv("RESOURCE_METADATA_URL"),
 		ChallengeScope:            os.Getenv("CHALLENGE_SCOPE"),
@@ -274,6 +280,9 @@ func ConfigFromEnv() (Config, error) {
 	config.LogMetaKeys = envList("LOG_META_KEYS")
 	config.LogResponseHeaders = envList("LOG_RESPONSE_HEADERS")
 	config.LogArgumentValues = envList("LOG_ARGUMENT_VALUES")
+	config.LogMaskedArguments = envList("LOG_MASKED_ARGUMENTS")
+	config.LogPublicHosts = envList("LOG_PUBLIC_HOSTS")
+	config.LogCredentialHash = os.Getenv("LOG_CREDENTIAL_HASH") == "true"
 	if headers, ok := os.LookupEnv("AUTH_HEADERS"); ok {
 		config.AuthHeaders = []string{}
 		if headers != "" {

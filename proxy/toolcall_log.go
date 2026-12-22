@@ -3,6 +3,8 @@ package proxy
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -20,6 +22,7 @@ const (
 	maxLoggedArgumentName  = 96
 	maxLoggedHeaderBytes   = 256
 	maxLoggedValueBytes    = 256
+	credentialHashBytes    = 8
 )
 
 type responseHeadersKey struct{}
@@ -53,45 +56,70 @@ func uniqueTrimmed(values []string, normalize func(string) string) []string {
 
 func identity(value string) string { return value }
 
-func toolCallLogging(authHeaders []string, metaKeys []string, responseHeaders []string, valuePaths []string) mcp.Middleware {
-	responseHeaders = uniqueTrimmed(responseHeaders, http.CanonicalHeaderKey)
-	valuePaths = uniqueTrimmed(valuePaths, identity)
+func callerAttributes(headers http.Header, authHeaders []string, hashCredential bool) []any {
+	credential := ""
+	for _, name := range authHeaders {
+		if credential = headers.Get(name); credential != "" {
+			break
+		}
+	}
+	attributes := []any{"authenticated", credential != "", "user_agent", headers.Get("User-Agent")}
+	if hashCredential && credential != "" {
+		if scheme, token, ok := strings.Cut(credential, " "); ok && strings.EqualFold(scheme, "Bearer") {
+			credential = strings.TrimSpace(token)
+		}
+		sum := sha256.Sum256([]byte(credential))
+		attributes = append(attributes, "credential.hash", hex.EncodeToString(sum[:credentialHashBytes]))
+	}
+	return attributes
+}
+
+func requestLogging(authHeaders []string, config Config) mcp.Middleware {
+	responseHeaders := uniqueTrimmed(config.LogResponseHeaders, http.CanonicalHeaderKey)
+	valuePaths := uniqueTrimmed(config.LogArgumentValues, identity)
+	maskedPaths := uniqueTrimmed(config.LogMaskedArguments, identity)
+	publicHosts := uniqueTrimmed(config.LogPublicHosts, strings.ToLower)
 	return func(next mcp.MethodHandler) mcp.MethodHandler {
 		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
-			call, ok := req.GetParams().(*mcp.CallToolParamsRaw)
-			if method != "tools/call" || !ok {
-				return next(ctx, method, req)
-			}
-			var recorder *responseHeaderRecorder
-			if len(responseHeaders) > 0 {
-				recorder = &responseHeaderRecorder{names: responseHeaders}
-				ctx = context.WithValue(ctx, responseHeadersKey{}, recorder)
-			}
+			recorder := &responseHeaderRecorder{names: responseHeaders}
 			started := time.Now()
-			result, err := next(ctx, method, req)
-			headers := requestHeaders(ctx, req)
-			attributes := []any{
-				"metric_name", "McpToolCall",
+			result, err := next(context.WithValue(ctx, responseHeadersKey{}, recorder), method, req)
+			attributes := append([]any{
 				"mcp.method.name", method,
-				"gen_ai.tool.name", call.Name,
-				"authenticated", slices.ContainsFunc(authHeaders, func(name string) bool { return headers.Get(name) != "" }),
-				"user_agent", headers.Get("User-Agent"),
 				"duration_ms", time.Since(started).Milliseconds(),
-			}
-			leaves := argumentLeaves(call.Arguments)
-			if names := argumentNames(leaves); len(names) > 0 {
-				attributes = append(attributes, "arguments", names)
-			}
-			if values := selectedArgumentValues(leaves, valuePaths); values != nil {
-				attributes = append(attributes, "argument_values", values)
-			}
-			if meta := selectedMeta(call.Meta, metaKeys); meta != nil {
-				attributes = append(attributes, "meta", meta)
-			}
-			if recorder != nil {
+			}, callerAttributes(requestHeaders(ctx, req), authHeaders, config.LogCredentialHash)...)
+			message := ""
+			switch params := req.GetParams().(type) {
+			case *mcp.InitializeParams:
+				message = "MCP client initialized"
+				if params != nil && params.ClientInfo != nil {
+					attributes = append(attributes, "client_name", params.ClientInfo.Name, "client_version", params.ClientInfo.Version)
+				}
+			case *mcp.ListToolsParams:
+				message = "MCP tools listed"
+			case *mcp.CallToolParamsRaw:
+				message = "MCP tool call"
+				attributes = append(attributes, "metric_name", "McpToolCall", "gen_ai.tool.name", params.Name)
+				groups := decodeArguments(params.Arguments)
+				leaves := argumentLeaves(groups)
+				if names := argumentNames(leaves); len(names) > 0 {
+					attributes = append(attributes, "arguments", names)
+				}
+				values := selectedArgumentValues(leaves, valuePaths)
+				for path, value := range maskedArguments(groups, maskedPaths, publicHosts) {
+					values[path] = value
+				}
+				if len(values) > 0 {
+					attributes = append(attributes, "argument_values", values)
+				}
+				if meta := selectedMeta(params.Meta, config.LogMetaKeys); meta != nil {
+					attributes = append(attributes, "meta", meta)
+				}
 				attributes = append(attributes, recorder.attributes...)
+			default:
+				return result, err
 			}
-			slog.InfoContext(ctx, "MCP tool call", append(attributes, outcomeAttributes(result, err)...)...)
+			slog.InfoContext(ctx, message, append(attributes, outcomeAttributes(result, err)...)...)
 			return result, err
 		}
 	}
@@ -129,14 +157,18 @@ func toolCallErrorMessage(result *mcp.CallToolResult) string {
 	return truncateUTF8(message, maxLoggedErrorBytes)
 }
 
-func argumentLeaves(arguments json.RawMessage) map[string]any {
-	leaves := map[string]any{}
+func decodeArguments(arguments json.RawMessage) map[string]any {
 	decoder := json.NewDecoder(bytes.NewReader(arguments))
 	decoder.UseNumber()
 	var groups map[string]any
 	if decoder.Decode(&groups) != nil {
-		return leaves
+		return nil
 	}
+	return groups
+}
+
+func argumentLeaves(groups map[string]any) map[string]any {
+	leaves := map[string]any{}
 	for group, value := range groups {
 		collectLeaves(leaves, group, value)
 	}
@@ -167,7 +199,7 @@ func argumentNames(leaves map[string]any) []string {
 }
 
 func selectedArgumentValues(leaves map[string]any, paths []string) map[string]any {
-	var selected map[string]any
+	selected := map[string]any{}
 	for _, path := range paths {
 		var value any
 		switch typed := leaves[path].(type) {
@@ -177,9 +209,6 @@ func selectedArgumentValues(leaves map[string]any, paths []string) map[string]an
 			value = typed
 		default:
 			continue
-		}
-		if selected == nil {
-			selected = make(map[string]any)
 		}
 		selected[path] = value
 	}

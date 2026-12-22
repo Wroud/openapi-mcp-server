@@ -3,8 +3,10 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -12,8 +14,11 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-func captureLogs(t *testing.T) func() []map[string]any {
+func captureLogs(t *testing.T, message ...string) func() []map[string]any {
 	t.Helper()
+	if len(message) == 0 {
+		message = []string{"MCP tool call"}
+	}
 	var buffer bytes.Buffer
 	var lock sync.Mutex
 	previous := slog.Default()
@@ -25,7 +30,7 @@ func captureLogs(t *testing.T) func() []map[string]any {
 		var lines []map[string]any
 		for _, line := range strings.Split(strings.TrimSpace(buffer.String()), "\n") {
 			var entry map[string]any
-			if json.Unmarshal([]byte(line), &entry) == nil && entry["msg"] == "MCP tool call" {
+			if json.Unmarshal([]byte(line), &entry) == nil && slices.Contains(message, fmt.Sprint(entry["msg"])) {
 				lines = append(lines, entry)
 			}
 		}

@@ -67,6 +67,7 @@ to use a different environment file. Stop the development server with Ctrl+C.
 | --- | --- | --- |
 | `OPENAPI_URL` | Required | Absolute HTTP(S) URL of the OpenAPI JSON document. |
 | `BACKEND_URL` | First root server, or schema origin | Explicit HTTP(S) backend base URL override. |
+| `PUBLIC_BACKEND_URL` | Unset | Base URL for unprotected GET operations, for example a CDN in front of the backend. These calls carry no caller credentials, so a shared cache can answer them. Unset sends them to the backend like the rest. |
 | `MCP_PATH` | `/mcp` | HTTP path serving MCP. |
 | `HTTP_ADDR` | `127.0.0.1:8080` | Standalone HTTP listen address. |
 | `AUTH_HEADERS` | `Authorization,Cookie,X-Api-Key` | Comma-separated credential headers forwarded to the schema endpoint and the backend. Set empty to forward none. |
@@ -80,6 +81,9 @@ to use a different environment file. Stop the development server with Ctrl+C.
 | `LOG_META_KEYS` | Unset | Comma-separated `tools/call` `_meta` keys copied into the tool-call log line (for example `openai/session,openai/subject`). Other `_meta` values are never logged. |
 | `LOG_RESPONSE_HEADERS` | Unset | Comma-separated backend response headers copied into the tool-call log line as `http.response.header.<lowercase name>` (for example `apigw-requestid`, which joins the line to the API Gateway access log). Each value is capped at 256 bytes; other response headers are never logged. |
 | `LOG_ARGUMENT_VALUES` | Unset | Comma-separated argument paths, written as they appear in `arguments` (for example `path.serverId,body.config.version`), whose string, number or boolean values are copied into the tool-call log line as `argument_values`. Each value is capped at 256 bytes; objects, arrays and every other value are never logged. |
+| `LOG_MASKED_ARGUMENTS` | Unset | Comma-separated argument paths (for example `body.config.projects`) whose whole value, objects and arrays included, is copied into `argument_values` as a JSON string with private text masked. See [Masked arguments](#masked-arguments). |
+| `LOG_PUBLIC_HOSTS` | Unset | Comma-separated hosts, subdomains included, whose link paths stay readable in masked arguments. |
+| `LOG_CREDENTIAL_HASH` | `false` | `true` adds `credential.hash`, the first 16 hex digits of the SHA-256 of the caller's credential (without `Bearer `), to the connection and tool-call lines, so they can be joined to the issuer's own record. Enable it only for long random tokens; a guessable credential could be recovered from its hash. |
 | `DISABLE_API_INFORMATION_TOOL` | `false` | `true` neither lists nor serves `get_api_information`; calling it answers like any unknown tool. Listings, including degraded ones, then hold only generated operations and can be empty. The name stays reserved, so an operation using it is still a collision. `make smoke` expects the tool and fails with it disabled. |
 
 Configuration is operator supplied; tool callers cannot change the schema URL.
@@ -266,17 +270,34 @@ root level) is non-empty and has no empty `{}` alternative. With
 
 `NewHTTPHandler` buffers single-object `tools/call` and `tools/list` POSTs to
 apply these rewrites; JSON-RPC batches pass through unbuffered and keep ordinary
-tool errors. `initialize` logs the client's `User-Agent` and `clientInfo`,
-never credentials. Every `tools/call` logs one `MCP tool call` line
+tool errors. `initialize` logs one `MCP client initialized` line with the
+client's `User-Agent` and `clientInfo`, and `tools/list` one `MCP tools listed`
+line. Both say whether a credential header was sent, never the credential. Every `tools/call` logs one `MCP tool call` line
 (`metric_name` `McpToolCall`) with OpenTelemetry MCP attribute names:
 `gen_ai.tool.name`, `duration_ms`, whether a credential header was sent, the
 `User-Agent`, the argument names down to each leaf (`body.config.version`; keys of
 free-form objects are names too, so they are logged),
-the `LOG_ARGUMENT_VALUES` values, the `LOG_META_KEYS` values and the
+the `LOG_ARGUMENT_VALUES` and `LOG_MASKED_ARGUMENTS` values, the `LOG_META_KEYS` values and the
 `LOG_RESPONSE_HEADERS` values when the backend answered. A
 failed call adds `error.type` (the backend status, `tool_error`, or
 `jsonrpc_error`), `http.response.status_code` when the backend answered, and
 `error.message`, the redacted error text capped at 1 KiB.
+
+### Masked arguments
+
+Masking keeps the shape of a value: letters become `x` or `X`, digits `0`, and
+punctuation and a known file extension stay.
+
+- A single name of up to 64 characters, such as an id or a pinned version, stays
+  readable. File names, free text and longer strings are masked.
+- A link keeps its scheme, host and port. Its login, path, query and fragment are
+  masked; a `LOG_PUBLIC_HOSTS` link keeps its path.
+- Values inside an object nested in another object are always masked, single
+  names and numbers included. Field names are never masked.
+- One call logs up to about 32 KiB of masked values, then `+N more`.
+
+`https://files.example/s/a1B2/My-Mod-1.2.jar?token=Ab1` is logged as
+`https://files.example/x/x0X0/Xx-Xxx-0.0.jar?xxxxx=Xx0`.
 
 ## Embed or extend
 
