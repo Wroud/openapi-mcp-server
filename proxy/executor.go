@@ -45,42 +45,17 @@ func execute(ctx context.Context, client *http.Client, operation Operation, argu
 	if err := checkJSONDepth(input, 0, 64); err != nil {
 		return failure("Arguments exceed the nesting limit")
 	}
-	for key := range input {
-		if key != "path" && key != "query" && key != "body" {
-			return failure("Unknown argument field: " + key)
-		}
-	}
-	groups := map[string]map[string]any{}
-	for _, name := range []string{"path", "query"} {
-		if value, present := input[name]; present {
-			group, ok := value.(map[string]any)
-			if !ok {
-				return failure(name + " must be an object")
-			}
-			groups[name] = group
-		} else {
-			groups[name] = map[string]any{}
-		}
+	if err := checkArguments(operation.Tool.InputSchema, input); err != nil {
+		return failure(err.Error())
 	}
 	path := operation.Path
 	query := url.Values{}
-	known := map[string]map[string]bool{"path": {}, "query": {}}
-	options := []openapi3.SchemaValidationOption{openapi3.VisitAsRequest()}
-	if operation.JSONSchema2020 {
-		options = append(options, openapi3.EnableJSONSchema2020())
-	}
 	for _, ref := range operation.Parameters {
 		parameter := ref.Value
-		known[parameter.In][parameter.Name] = true
-		value, present := groups[parameter.In][parameter.Name]
+		group, _ := input[parameter.In].(map[string]any)
+		value, present := group[parameter.Name]
 		if !present {
-			if parameter.Required {
-				return failure("Missing " + parameter.In + " parameter: " + parameter.Name)
-			}
 			continue
-		}
-		if err := parameter.Schema.Value.VisitJSON(value, options...); err != nil {
-			return failure("Invalid " + parameter.In + " parameter: " + parameter.Name)
 		}
 		if parameter.In == "path" {
 			scalar, err := parameterText(value, parameter.Schema.Value)
@@ -89,9 +64,6 @@ func execute(ctx context.Context, client *http.Client, operation Operation, argu
 			}
 			path = strings.ReplaceAll(path, "{"+parameter.Name+"}", url.PathEscape(scalar))
 		} else if values, ok := value.([]any); ok {
-			if len(values) == 0 {
-				return failure("Query arrays must contain at least one value: " + parameter.Name)
-			}
 			for _, item := range values {
 				text, err := parameterText(item, parameter.Schema.Value.Items.Value)
 				if err != nil {
@@ -107,28 +79,12 @@ func execute(ctx context.Context, client *http.Client, operation Operation, argu
 			query.Add(parameter.Name, text)
 		}
 	}
-	for name, group := range groups {
-		for key := range group {
-			if !known[name][key] {
-				return failure("Unknown " + name + " parameter: " + key)
-			}
-		}
-	}
 	if strings.ContainsAny(path, "{}") {
 		return failure("Missing path parameter")
 	}
 	var body []byte
 	value, present := input["body"]
-	if operation.Body == nil && present {
-		return failure("This operation has no request body")
-	}
-	if operation.BodyRequired && !present {
-		return failure("Missing request body")
-	}
-	if operation.Body != nil && present {
-		if err := operation.Body.Value.VisitJSON(value, options...); err != nil {
-			return failure("Invalid request body")
-		}
+	if present {
 		var err error
 		body, err = json.Marshal(value)
 		if err != nil || len(body) > MaxBytes {
@@ -161,7 +117,7 @@ func execute(ctx context.Context, client *http.Client, operation Operation, argu
 		request.Header = make(http.Header)
 	}
 	request.Header.Set("Accept", "application/json, text/plain")
-	if present && operation.Body != nil {
+	if present {
 		request.Header.Set("Content-Type", "application/json")
 	}
 	transport := *http.DefaultClient

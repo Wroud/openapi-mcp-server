@@ -53,7 +53,7 @@ func TestToolCallsAreLogged(t *testing.T) {
 
 	want := []map[string]any{
 		{"gen_ai.tool.name": "getPublic", "authenticated": false, "user_agent": chatGPTAgent, "error.type": nil, "meta": map[string]any{"openai/session": "conversation-1"}},
-		{"gen_ai.tool.name": "getPublic", "error.type": "tool_error", "arguments": []any{"query.secret"}, "error.message": "Unknown query parameter: secret"},
+		{"gen_ai.tool.name": "getPublic", "error.type": "tool_error", "arguments": []any{"query.secret"}, "error.message": "The call has no field query.\nNothing was sent. Correct this and call the tool again."},
 		{"gen_ai.tool.name": "getPrivate", "error.type": "tool_error", "authenticated": false, "error.message": "Sign in to use this tool"},
 		{"gen_ai.tool.name": "getPrivate", "error.type": "400", "authenticated": true, "http.response.status_code": 400, "error.message": `{"ok":true}`},
 		{"gen_ai.tool.name": "missingTool", "error.type": "jsonrpc_error"},

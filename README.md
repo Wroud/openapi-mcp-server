@@ -178,9 +178,22 @@ There is no headers argument. Configured credentials come from trusted request
 context and are forwarded per call. Unknown groups/parameters, invalid values and
 unsafe paths are rejected before any REST request.
 
+Arguments are checked once, against the input schema that `tools/list` shows, so a
+model can correct a refused call itself. Each problem is one line with the full path
+of the field. A field that belongs deeper is told where; an unknown one gets the list
+of fields the tool takes there:
+
+```text
+body.size must be string, not number.
+body.version is in the wrong place: this tool takes it as body.config.version.
+Nothing was sent. Correct this and call the tool again.
+```
+
+The text never repeats a value that was sent, because it is also logged.
+
 Input schemas describe primitives, objects, arrays, required fields, enums,
-bounds, patterns and nullable types. Runtime validation uses the original
-kin-openapi schemas, enabling JSON Schema 2020-12 for OpenAPI 3.1. Polymorphic
+bounds, patterns and nullable types. Runtime validation uses this generated
+schema with JSON Schema 2020-12; `format` is left to the API. Polymorphic
 compositions, recursive inputs, complex query objects, multipart, binary and
 non-JSON request bodies are skipped. Conversion is bounded to 12 levels, 2,048
 nodes and 64 KiB per tool; catalogs are limited to 128 tools and 1 MiB.

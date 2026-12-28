@@ -17,15 +17,12 @@ import (
 )
 
 type Operation struct {
-	Tool           *mcp.Tool
-	Method         string
-	Path           string
-	Parameters     openapi3.Parameters
-	Body           *openapi3.SchemaRef
-	BodyRequired   bool
-	Backend        *url.URL
-	JSONSchema2020 bool
-	Protected      bool
+	Tool       *mcp.Tool
+	Method     string
+	Path       string
+	Parameters openapi3.Parameters
+	Backend    *url.URL
+	Protected  bool
 }
 
 type SkippedOperation struct {
@@ -94,7 +91,7 @@ func BuildCatalog(document *openapi3.T, schemaURL, backendOverride string) (Cata
 			if definition.Security != nil {
 				security = *definition.Security
 			}
-			operation := Operation{Method: method, Path: path, Backend: backend, JSONSchema2020: document.IsOpenAPI31OrLater(), Protected: protected(security)}
+			operation := Operation{Method: method, Path: path, Backend: backend, Protected: protected(security)}
 			reason := ""
 			if !toolName.MatchString(name) {
 				reason = "unsupported tool name"
@@ -163,7 +160,7 @@ func BuildCatalog(document *openapi3.T, schemaURL, backendOverride string) (Cata
 						break
 					}
 				}
-				input, conversionErr := inputSchema(schema, operation.JSONSchema2020, make(map[*openapi3.Schema]bool), 0, &budget)
+				input, conversionErr := inputSchema(schema, document.IsOpenAPI31OrLater(), make(map[*openapi3.Schema]bool), 0, &budget)
 				if conversionErr != nil {
 					reason = conversionErr.Error()
 					break
@@ -197,9 +194,7 @@ func BuildCatalog(document *openapi3.T, schemaURL, backendOverride string) (Cata
 				if body == nil || len(body.Content) != 1 || body.Content["application/json"] == nil || body.Content["application/json"].Schema == nil || body.Content["application/json"].Schema.Value == nil {
 					reason = "only application/json request bodies are supported"
 				} else {
-					operation.Body = body.Content["application/json"].Schema
-					operation.BodyRequired = body.Required
-					converted, conversionErr := inputSchema(operation.Body.Value, operation.JSONSchema2020, make(map[*openapi3.Schema]bool), 0, &budget)
+					converted, conversionErr := inputSchema(body.Content["application/json"].Schema.Value, document.IsOpenAPI31OrLater(), make(map[*openapi3.Schema]bool), 0, &budget)
 					if conversionErr != nil {
 						reason = conversionErr.Error()
 					} else {
